@@ -7,8 +7,11 @@ import { obtenerIpOrigen } from '@/lib/ip'
 import type { UsuarioConRol } from '@/lib/auth'
 import type { Db } from '@/lib/supabase/types'
 import {
+  ControlDevolucionProveedor,
   ControlRegistrarCompra,
   ErrorCompras,
+  type RegistrarDevolucionInput,
+  type ResultadoDevolucionDTO,
   exigirAccesoCompras,
   type AccionCompras,
   type CompraIdInput,
@@ -121,6 +124,12 @@ export async function calcularResumenCompraAction(input: ResumenCompraInput): Pr
 export async function registrarCompraAction(input: RegistrarCompraInput): Promise<ResultadoCompras<ComprobanteIngresoDTO>> {
   return ejecutar('CREAR', async (u, db) => ControlRegistrarCompra.registrarCompra(db, u.id, input, await ipCliente()),
     'Compra registrada. Stock y kárdex actualizados.', 'No se pudo registrar la compra.')
+}
+
+/** CU21: devolución de productos a un proveedor (ajuste negativo + bitácora). */
+export async function registrarDevolucionAction(input: RegistrarDevolucionInput): Promise<ResultadoCompras<ResultadoDevolucionDTO>> {
+  return ejecutar('CREAR', async (u, db) => ControlDevolucionProveedor.registrar(db, u.id, input, await ipCliente()),
+    'Devolución registrada. Stock y kárdex actualizados.', 'No se pudo registrar la devolución.')
 }
 
 // ----------------------------------------------------------------- consultas
