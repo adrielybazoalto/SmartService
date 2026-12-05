@@ -46,6 +46,21 @@ export default async function ComprasPage({ searchParams }: PageProps) {
         )}
       </header>
 
+      {/* CU21: devoluciones a proveedores (extiende CU15) */}
+      {capacidades.registrar && (
+        <section aria-label="Devoluciones a proveedores" className="tarjeta flex flex-col gap-3 p-5 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex flex-col gap-1">
+            <p className="text-xs font-semibold uppercase tracking-wider text-lime-700">CU21 · Devoluciones a proveedores</p>
+            <p className="text-sm text-slate-500">
+              Devuelva al proveedor productos comprados que no son conformes. El stock se descuenta y queda registrado en el kárdex.
+            </p>
+          </div>
+          <Link href="/compras/devolucion" className="btn-primario shrink-0">
+            Registrar devolución
+          </Link>
+        </section>
+      )}
+
       {/* Resumen: solo cifras calculadas con las compras devueltas por la BD */}
       {compras.ok && compras.data.length > 0 && (
         <section aria-label="Resumen" className="grid grid-cols-1 gap-3 sm:grid-cols-2">
