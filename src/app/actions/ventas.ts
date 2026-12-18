@@ -19,6 +19,8 @@ import { ErrorPago, PasarelaPago, obtenerUrlBase } from '@/backend/pagos/pasarel
 import {
   VentaError,
   anularVenta as anularVentaService,
+  obtenerVentaParaDevolucion as obtenerVentaParaDevolucionService,
+  registrarDevolucionCliente as registrarDevolucionClienteService,
   buscarClienteMostrador,
   confirmarPagoTarjeta,
   iniciarPagoTarjeta,
@@ -33,6 +35,7 @@ import {
   registrarVentaDirecta,
   resumirCaja,
   verificarCajaAbierta,
+  obtenerDevolucionesCaja as obtenerDevolucionesCajaService,
   type Caja,
   type ClienteVenta,
   type ComprobanteVenta,
@@ -42,6 +45,8 @@ import {
   type RegistrarVentaInput,
   type ResultadoCaja,
   type ResumenArqueo,
+  type VentaParaDevolucion,
+  type ResultadoDevolucionCliente,
 } from '@/backend/ventas';
 
 // ===========================================================================
@@ -96,11 +101,12 @@ export async function obtenerDatosVentas(): Promise<RespuestaAccion<DatosVentas>
       buscarClienteMostrador(db),
     ]);
     const ventas = caja ? await listarVentasCaja(db, caja.id) : [];
+    const devoluciones = caja ? await obtenerDevolucionesCajaService(db, caja.id) : null;
     return exito(
       {
         usuario: { id: usuarioId, nombre, esAdmin },
         caja,
-        resumen: caja ? resumirCaja(caja, ventas) : null,
+        resumen: caja ? resumirCaja(caja, ventas, devoluciones ?? undefined) : null,
         ventas,
         productos,
         clientes,
@@ -323,5 +329,38 @@ export async function descargarNotaVenta(
     );
   } catch (e) {
     return falla(e, 'No se pudo generar la nota de venta');
+  }
+}
+
+
+// ===========================================================================
+// CU22 - DEVOLUCION DE CLIENTE EN MOSTRADOR
+// ===========================================================================
+
+export async function obtenerVentaParaDevolucionAction(
+  ventaId: number
+): Promise<RespuestaAccion<VentaParaDevolucion>> {
+  try {
+    const { db } = await contexto('LEER');
+    const data = await obtenerVentaParaDevolucionService(db, ventaId);
+    return exito(data, 'Venta cargada');
+  } catch (e) {
+    return falla(e, 'No se pudo obtener la venta para devolución');
+  }
+}
+
+export async function registrarDevolucionClienteAction(entrada: {
+  ventaId: number;
+  motivo: string;
+  items: Array<{ detalleVentaId: number; cantidad: number }>;
+}): Promise<RespuestaAccion<ResultadoDevolucionCliente>> {
+  try {
+    const { db, usuarioId, ip } = await contexto('PROCESAR');
+    const resultado = await registrarDevolucionClienteService(db, usuarioId, entrada, ip);
+    revalidatePath('/ventas');
+    revalidatePath('/inventario');
+    return exito(resultado, `Devolución ${resultado.correlativo} registrada. Reembolso: Bs ${Number(resultado.total_reembolso || 0).toLocaleString('es-BO', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}.`);
+  } catch (e) {
+    return falla(e, 'No se pudo registrar la devolución');
   }
 }

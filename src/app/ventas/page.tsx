@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useRouter } from 'next/navigation';
 import { anularVenta, listarTurnosCerrados, obtenerDatosVentas } from '@/app/actions/ventas';
 import { confirmarAbonoTarjetaAction, listarOrdenesAbonoAction } from '@/app/actions/abonos';
 import type { Caja, DatosVentas, VentaResumen } from '@/backend/ventas';
@@ -9,6 +10,7 @@ import { useVozFormulario } from '@/components/voz/voz-formulario-provider';
 import VentasForm, { abrirNotaVentaPdf } from './ventas-form';
 import ArqueoModal from './arqueo-modal';
 import AbonoModal from './abono-modal';
+import DevolucionModal from './devolucion-modal';
 
 // ---------------------------------------------------------------------------
 // Utilidades de formato
@@ -35,6 +37,7 @@ const ETIQUETA_PAGO: Record<string, string> = {
 type Toast = { tipo: 'ok' | 'error'; texto: string } | null;
 
 export default function VentasPage() {
+  const router = useRouter();
   const [datos, setDatos] = useState<DatosVentas | null>(null);
   const [cargando, setCargando] = useState(true);
   const [errorCarga, setErrorCarga] = useState<string | null>(null);
@@ -43,6 +46,7 @@ export default function VentasPage() {
   const [turnos, setTurnos] = useState<Caja[]>([]);
   const [verTurnos, setVerTurnos] = useState(false);
   const [porAnular, setPorAnular] = useState<VentaResumen | null>(null);
+  const [devolucionVentaId, setDevolucionVentaId] = useState<number | null>(null);
   const [anulando, setAnulando] = useState(false);
   // Órdenes cargadas aquí para que el catálogo de voz exista incluso con el modal cerrado.
   const [ordenesAbono, setOrdenesAbono] = useState<OrdenParaAbono[]>([]);
@@ -267,11 +271,12 @@ export default function VentasPage() {
         {!cargando && datos && (
           <>
             {/* KPIs del turno */}
-            <section className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4">
+            <section className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-5">
               <Kpi titulo="Fondo inicial" valor={caja ? bs(caja.monto_inicial) : '—'} />
               <Kpi titulo="Ventas del turno" valor={resumen ? String(resumen.cantidad_ventas) : '—'} detalle={resumen?.cantidad_anuladas ? `${resumen.cantidad_anuladas} anulada(s)` : undefined} />
               <Kpi titulo="Total vendido" valor={resumen ? bs(resumen.total_vendido) : '—'} />
-              <Kpi titulo="Efectivo esperado" valor={resumen ? bs(resumen.efectivo_esperado) : '—'} acento />
+              <Kpi titulo="Devoluciones del turno" valor={resumen ? bs(resumen.total_devoluciones) : '—'} detalle={resumen ? `${resumen.cantidad_devoluciones} devolución(es)` : undefined} />
+              <Kpi titulo="Efectivo esperado" valor={resumen ? bs(resumen.efectivo_esperado) : '—'} detalle={resumen && resumen.total_devoluciones > 0 ? `Incluye -${bs(resumen.total_devoluciones)} en devoluciones` : undefined} acento />
             </section>
 
             {!caja && (
@@ -306,8 +311,14 @@ export default function VentasPage() {
 
               {/* Ventas del turno */}
               <aside className="rounded-2xl border border-gray-100 bg-white p-6 shadow-sm">
-                <div className="mb-4 flex items-center justify-between">
-                  <h2 className="text-lg font-semibold text-slate-900">Ventas del turno</h2>
+                <div className="mb-4 flex items-center justify-between gap-3">
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h2 className="text-lg font-semibold text-slate-900">Ventas del turno</h2>
+                      <span className="inline-flex items-center rounded-full border border-teal-200 bg-teal-50 px-3 py-1 text-xs font-semibold tracking-wide text-teal-800">CU22 · Devoluciones de clientes</span>
+                    </div>
+                    <p className="mt-1 text-xs text-slate-500">Usa “Devolución” en una venta emitida para registrar el reembolso.</p>
+                  </div>
                   <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-medium text-slate-600">
                     {datos?.ventas?.length??0}
                   </span>
@@ -333,9 +344,14 @@ export default function VentasPage() {
                               </p>
                               <p className="truncate text-xs text-slate-500">{v.cliente_nombre}</p>
                             </div>
-                            <p className={`whitespace-nowrap text-sm font-bold ${anulada ? 'text-slate-400 line-through' : 'text-slate-900'}`}>
-                              {bs(v.total)}
-                            </p>
+                            <div className="text-right">
+                              <p className={`whitespace-nowrap text-sm font-bold ${anulada ? 'text-slate-400 line-through' : 'text-slate-900'}`}>
+                                {v.total_devuelto > 0 ? bs(v.total_neto) : bs(v.total)}
+                              </p>
+                              {v.total_devuelto > 0 && (
+                                <p className="whitespace-nowrap text-[11px] text-slate-400 line-through">{bs(v.total)}</p>
+                              )}
+                            </div>
                           </div>
                           <div className="mt-2 flex items-center justify-between gap-2 text-xs">
                             <div className="flex flex-wrap items-center gap-1.5 text-slate-500">
@@ -355,6 +371,11 @@ export default function VentasPage() {
                               <span className="rounded-md bg-slate-100 px-1.5 py-0.5 font-medium text-slate-600">
                                 {ETIQUETA_PAGO[v.tipo_pago] ?? v.tipo_pago}
                               </span>
+                              {v.total_devuelto > 0 && (
+                                <span className="rounded-md border border-teal-200 bg-teal-50 px-1.5 py-0.5 font-semibold text-teal-700">
+                                  {v.estado_devolucion === 'TOTAL' ? 'Devuelta total' : 'Devuelta parcial'} · -{bs(v.total_devuelto)}
+                                </span>
+                              )}
                             </div>
                             <div className="flex items-center gap-1">
                               <button
@@ -370,15 +391,25 @@ export default function VentasPage() {
                               {anulada ? (
                                 <span className="rounded-md bg-red-100 px-1.5 py-0.5 font-semibold text-red-700">ANULADA</span>
                               ) : v.tipo_comprobante === 'RECIBO_ANTICIPO' ? (
-                                // El anticipo ya aprobó la cotización: no se anula (tg_proteger_recibo)
                                 null
                               ) : (
-                                <button
-                                  onClick={() => setPorAnular(v)}
-                                  className="rounded-lg px-2 py-1 font-medium text-red-600 transition hover:bg-red-50"
-                                >
-                                  Anular
-                                </button>
+                                <>
+                                  {(v.tipo_comprobante === 'NOTA_VENTA' || v.tipo_comprobante === 'RECIBO') ? (
+                                    <button
+                                      onClick={() => setDevolucionVentaId(v.id)}
+                                      disabled={v.estado_devolucion === 'TOTAL'}
+                                      className="rounded-lg border border-teal-300 bg-teal-50 px-2.5 py-1 font-semibold text-teal-700 transition hover:bg-teal-100 disabled:cursor-not-allowed disabled:border-slate-200 disabled:bg-slate-100 disabled:text-slate-400"
+                                    >
+                                      Devolución
+                                    </button>
+                                  ) : null}
+                                  <button
+                                    onClick={() => setPorAnular(v)}
+                                    className="rounded-lg px-2 py-1 font-medium text-red-600 transition hover:bg-red-50"
+                                  >
+                                    Anular
+                                  </button>
+                                </>
                               )}
                             </div>
                           </div>
@@ -479,6 +510,19 @@ export default function VentasPage() {
       )}
 
       {/* Confirmación de anulación */}
+      {devolucionVentaId != null && (
+        <DevolucionModal
+          ventaId={devolucionVentaId}
+          onClose={() => setDevolucionVentaId(null)}
+          onOk={(msg) => {
+            setDevolucionVentaId(null);
+            notificar('ok', msg);
+            cargar();
+            router.refresh();
+          }}
+        />
+      )}
+
       {porAnular && (
         <div className="fixed inset-0 z-50 flex items-end justify-center bg-slate-900/40 p-4 backdrop-blur-sm sm:items-center">
           <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl">

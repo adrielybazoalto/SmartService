@@ -88,6 +88,9 @@ export const ACCIONES_BITACORA = [
   'ACTUALIZAR_HOJA_VIDA',
   // CU19 Alertas preventivas
   'MARCAR_ALERTA_LEIDA',
+  // CU21/CU22 Devoluciones
+  'REGISTRAR_DEVOLUCION_PROVEEDOR',
+  'REGISTRAR_DEVOLUCION_CLIENTE',
 ] as const
 
 export type AccionBitacora = (typeof ACCIONES_BITACORA)[number]

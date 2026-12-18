@@ -179,6 +179,9 @@ export default function ArqueoModal({ modo, onClose, onCompletado, notificar }: 
                     <div className="space-y-2 rounded-xl bg-[#f8fafc] p-4 text-sm">
                       <Fila etiqueta="Fondo inicial" valor={bs(resumen.caja.monto_inicial)} />
                       <Fila etiqueta="Cobros en efectivo (ventas, abonos y saldos)" valor={bs(resumen.totales_por_pago.EFECTIVO)} />
+                      {resumen.total_devoluciones > 0 && (
+                        <Fila etiqueta="Devoluciones (-)" valor={'-' + bs(resumen.total_devoluciones)} />
+                      )}
                       <div className="border-t border-gray-200 pt-2">
                         <Fila etiqueta="Efectivo esperado en caja" valor={bs(resumen.efectivo_esperado)} fuerte />
                       </div>

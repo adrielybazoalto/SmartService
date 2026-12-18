@@ -23,7 +23,8 @@ import { ZodError, type z } from 'zod';
 import { PDFDocument, StandardFonts, degrees, rgb, type PDFFont, type PDFPage } from 'pdf-lib';
 import { obtenerIpOrigen } from '@/lib/ip';
 
-import { anularVentaSchema, aperturaCajaSchema, cierreCajaSchema, registrarVentaSchema } from './schema';
+import { anularVentaSchema, aperturaCajaSchema, cierreCajaSchema, registrarVentaSchema, registrarDevolucionClienteSchema } from './schema';
+import type { RegistrarDevolucionClienteData } from './schema';
 import {
   TIPOS_PAGO,
   type AccionCaja,
@@ -33,6 +34,7 @@ import {
   type ComprobanteVenta,
   type DatosVentaDTO,
   type Db,
+  type EstadoVenta,
   type NotaVenta,
   type ProductoVenta,
   type ResultadoCaja,
@@ -41,6 +43,8 @@ import {
   type TipoPago,
   type TotalesVenta,
   type VentaResumen,
+  type VentaParaDevolucion,
+  type ResultadoDevolucionCliente,
 } from './types';
 
 // ===========================================================================
@@ -187,7 +191,128 @@ export function calcularDiferenciaArqueo(montoSistema: number, montoReal: number
   return r2(num(montoReal) - num(montoSistema));
 }
 
-/** Ventas del turno con cliente y cantidad de ítems */
+/** Lecturas de CU22: shapes minimos de las filas devueltas por Supabase */
+type DevolucionDetalleRow = {
+  detalle_venta_id: number | string | null;
+  cantidad: number | string | null;
+};
+type DevolucionCajaRow = {
+  id: number | string;
+  venta_id: number | string | null;
+  total_reembolso: number | string | null;
+  detalles?: DevolucionDetalleRow[] | null;
+};
+type DetalleVentaCajaRow = {
+  id: number | string;
+  venta_id: number | string | null;
+  cantidad: number | string | null;
+  producto_id: number | string | null;
+};
+type VentaCajaRow = {
+  id: number;
+  nro_comprobante?: string | null;
+  fecha_emision: string;
+  cliente: unknown;
+  tipo_pago?: string | null;
+  tipo_comprobante?: string | null;
+  subtotal?: number | string | null;
+  descuento?: number | string | null;
+  total?: number | string | null;
+  estado?: string | null;
+  detalle_venta?: unknown[] | null;
+};
+type VentaDevolucionRow = {
+  id: number | string;
+  cliente_id?: number | string | null;
+  estado?: string | null;
+  nro_comprobante?: string | null;
+  fecha_emision?: string | null;
+};
+type DetalleVentaDevolucionRow = {
+  id: number | string;
+  producto_id: number | string | null;
+  cantidad: number | string | null;
+  precio_unitario: number | string | null;
+};
+type ProductoDevolucionRow = {
+  id: number | string;
+  nombre?: string | null;
+  unidad_medida?: string | null;
+};
+type ClienteNombreRow = { nombre?: string | null };
+type DevolucionDetallePrevioRow = {
+  detalle_venta_id: number | string | null;
+  cantidad: number | string | null;
+};
+type ResultadoDevolucionRpc = {
+  devolucion_id?: number | string | null;
+  correlativo?: string | null;
+  venta_id?: number | string | null;
+  caja_id?: number | string | null;
+  total_reembolso?: number | string | null;
+};
+
+type DevolucionCajaInfo = {
+  total_devoluciones: number;
+  cantidad_devoluciones: number;
+  porVenta: Map<number, { total_devuelto: number; completamente_devuelta: boolean }>;
+};
+
+export async function obtenerDevolucionesCaja(db: Db, cajaId: number): Promise<DevolucionCajaInfo> {
+  const vacio: DevolucionCajaInfo = { total_devoluciones: 0, cantidad_devoluciones: 0, porVenta: new Map() };
+  const { data, error } = await db
+    .from('devolucion_cliente')
+    .select('id, venta_id, total_reembolso, detalles:devolucion_cliente_detalle(detalle_venta_id, cantidad)')
+    .eq('caja_id', cajaId);
+  if (error || !Array.isArray(data)) return vacio; // migracion no aplicada o sin datos
+
+  const devs = data as unknown as DevolucionCajaRow[];
+  const ventaIds = [...new Set(devs.map((d) => Number(d.venta_id)).filter((n) => n > 0))];
+  const vendidosPorVenta = new Map<number, Map<number, number>>();
+  if (ventaIds.length > 0) {
+    const { data: dets } = await db
+      .from('detalle_venta')
+      .select('id, venta_id, cantidad, producto_id')
+      .in('venta_id', ventaIds);
+    for (const d of (dets ?? []) as unknown as DetalleVentaCajaRow[]) {
+      if (d.producto_id == null) continue;
+      const vid = Number(d.venta_id);
+      const m = vendidosPorVenta.get(vid) ?? new Map<number, number>();
+      m.set(Number(d.id), Number(d.cantidad) || 0);
+      vendidosPorVenta.set(vid, m);
+    }
+  }
+
+  const devueltoPorVenta = new Map<number, number>();
+  const devueltoPorDetalle = new Map<number, Map<number, number>>();
+  for (const d of devs) {
+    const vid = Number(d.venta_id);
+    devueltoPorVenta.set(vid, r2((devueltoPorVenta.get(vid) ?? 0) + (Number(d.total_reembolso) || 0)));
+    const m = devueltoPorDetalle.get(vid) ?? new Map<number, number>();
+    for (const it of (Array.isArray(d.detalles) ? d.detalles : []) as DevolucionDetalleRow[]) {
+      const detId = Number(it.detalle_venta_id);
+      m.set(detId, r2((m.get(detId) ?? 0) + (Number(it.cantidad) || 0)));
+    }
+    devueltoPorDetalle.set(vid, m);
+  }
+
+  const porVenta = new Map<number, { total_devuelto: number; completamente_devuelta: boolean }>();
+  for (const vid of ventaIds) {
+    const vendidos = vendidosPorVenta.get(vid) ?? new Map<number, number>();
+    const devueltos = devueltoPorDetalle.get(vid) ?? new Map<number, number>();
+    let completa = vendidos.size > 0;
+    for (const [detId, cantVendida] of vendidos.entries()) {
+      const cantDev = devueltos.get(detId) ?? 0;
+      if (cantDev + 0.0001 < cantVendida) { completa = false; break; }
+    }
+    if (vendidos.size === 0) completa = false;
+    porVenta.set(vid, { total_devuelto: r2(devueltoPorVenta.get(vid) ?? 0), completamente_devuelta: completa });
+  }
+
+  const total_devoluciones = r2(devs.reduce((acc, d) => acc + (Number(d.total_reembolso) || 0), 0));
+  return { total_devoluciones, cantidad_devoluciones: devs.length, porVenta };
+}
+
 export async function listarVentasCaja(db: Db, cajaId: number): Promise<VentaResumen[]> {
   const { data, error } = await db
     .from('venta')
@@ -195,26 +320,49 @@ export async function listarVentasCaja(db: Db, cajaId: number): Promise<VentaRes
     .eq('caja_id', cajaId)
     .order('id', { ascending: false });
   if (error) throw errorBD(error, 'No se pudieron cargar las ventas');
-  return ((data ?? []) as any[]).map((v) => ({
-    id: v.id,
-    nro_comprobante: v.nro_comprobante ?? null,
-    fecha_emision: v.fecha_emision,
-    cliente_nombre: nombreCliente(v.cliente),
-    tipo_pago: (TIPOS_PAGO as readonly string[]).includes(v.tipo_pago) ? v.tipo_pago : 'EFECTIVO',
-    tipo_comprobante: v.tipo_comprobante ?? null,
-    subtotal: num(v.subtotal),
-    descuento: num(v.descuento),
-    total: num(v.total),
-    estado: v.estado ?? 'EMITIDA',
-    items: Array.isArray(v.detalle_venta) ? v.detalle_venta.length : 0,
-  }));
+
+  const devoluciones = await obtenerDevolucionesCaja(db, cajaId);
+
+  return ((data ?? []) as unknown as VentaCajaRow[]).map((v) => {
+    const total = num(v.total);
+    const infoDev = devoluciones.porVenta.get(Number(v.id));
+    const total_devuelto = r2(infoDev?.total_devuelto ?? 0);
+    const total_neto = r2(Math.max(0, total - total_devuelto));
+    const estado = v.estado ?? 'EMITIDA';
+    let estado_devolucion: 'NINGUNA' | 'PARCIAL' | 'TOTAL' = 'NINGUNA';
+    if (total_devuelto > 0 && estado !== 'ANULADA') {
+      estado_devolucion = infoDev?.completamente_devuelta ? 'TOTAL' : 'PARCIAL';
+    }
+    return {
+      id: Number(v.id),
+      nro_comprobante: v.nro_comprobante ?? null,
+      fecha_emision: v.fecha_emision,
+      cliente_nombre: nombreCliente(v.cliente),
+      tipo_pago: ((TIPOS_PAGO as readonly string[]).includes(String(v.tipo_pago ?? ''))
+        ? String(v.tipo_pago)
+        : 'EFECTIVO') as TipoPago,
+      tipo_comprobante: v.tipo_comprobante ?? null,
+      subtotal: num(v.subtotal),
+      descuento: num(v.descuento),
+      total,
+      estado,
+      items: Array.isArray(v.detalle_venta) ? v.detalle_venta.length : 0,
+      total_devuelto,
+      total_neto,
+      estado_devolucion,
+    };
+  });
 }
 
 /**
- * Totales del turno por método de pago (misma regla que fn_cerrar_caja):
- * efectivo esperado = fondo inicial + ventas EMITIDAS en EFECTIVO.
+ * Totales del turno por metodo de pago (misma regla que fn_cerrar_caja):
+ * efectivo esperado = fondo inicial + ventas EMITIDAS en EFECTIVO - devoluciones del turno.
  */
-export function resumirCaja(caja: Caja, ventas: VentaResumen[]): ResumenArqueo {
+export function resumirCaja(
+  caja: Caja,
+  ventas: VentaResumen[],
+  devoluciones?: { total_devoluciones: number; cantidad_devoluciones: number },
+): ResumenArqueo {
   const totales: Record<TipoPago, number> = { EFECTIVO: 0, QR: 0, TARJETA: 0, TRANSFERENCIA: 0 };
   let emitidas = 0;
   let anuladas = 0;
@@ -230,24 +378,30 @@ export function resumirCaja(caja: Caja, ventas: VentaResumen[]): ResumenArqueo {
     if (v.tipo_comprobante === 'RECIBO_ANTICIPO') anticipos = r2(anticipos + v.total);
     else if (String(v.tipo_comprobante ?? '').startsWith('RECIBO_')) cobrosOrdenes = r2(cobrosOrdenes + v.total);
   }
+  const total_devoluciones = r2(devoluciones?.total_devoluciones ?? 0);
+  const cantidad_devoluciones = devoluciones?.cantidad_devoluciones ?? 0;
   return {
     caja,
     totales_por_pago: totales,
     cantidad_ventas: emitidas,
     cantidad_anuladas: anuladas,
     total_vendido: r2(Object.values(totales).reduce((a, b) => a + b, 0)),
-    efectivo_esperado: r2(caja.monto_inicial + totales.EFECTIVO),
+    efectivo_esperado: r2(caja.monto_inicial + totales.EFECTIVO - total_devoluciones),
     total_electronico: r2(totales.QR + totales.TARJETA + totales.TRANSFERENCIA),
     cobros_ordenes: cobrosOrdenes,
     anticipos_cotizaciones: anticipos,
+    total_devoluciones,
+    cantidad_devoluciones,
   };
 }
 
-/** mostrarResumenArqueo — resumen del turno abierto del usuario */
+/** mostrarResumenArqueo - resumen del turno abierto del usuario */
 export async function obtenerResumenCaja(db: Db, usuarioId: number): Promise<ResumenArqueo | null> {
   const caja = await verificarCajaAbierta(db, usuarioId);
   if (!caja) return null;
-  return resumirCaja(caja, await listarVentasCaja(db, caja.id));
+  const ventas = await listarVentasCaja(db, caja.id);
+  const devoluciones = await obtenerDevolucionesCaja(db, caja.id);
+  return resumirCaja(caja, ventas, devoluciones);
 }
 
 /**
@@ -297,7 +451,9 @@ export async function procesarAperturaOArqueo(db: Db, cajaDTO: CajaDTO): Promise
   const { data: fila, error: filaError } = await db.from('caja').select('*').eq('id', r.caja_id).single();
   if (filaError || !fila) throw errorBD(filaError, 'No se pudo leer la caja cerrada');
   const caja = mapCaja(fila);
-  const resumen = resumirCaja(caja, await listarVentasCaja(db, caja.id));
+  const ventasCierre = await listarVentasCaja(db, caja.id);
+  const devolucionesCierre = await obtenerDevolucionesCaja(db, caja.id);
+  const resumen = resumirCaja(caja, ventasCierre, devolucionesCierre);
   const esperado = num(r.efectivo_esperado);
   const diferencia = num(r.diferencia);
 
@@ -907,4 +1063,147 @@ export async function confirmarPagoTarjeta(
     );
   }
   return { comprobante, yaRegistrada: !!r.ya_registrada };
+}
+
+
+// ===========================================================================
+// CU22 - DEVOLUCION DE CLIENTE EN MOSTRADOR
+// ===========================================================================
+
+/** Carga una venta emitida con sus items y lo ya devuelto por detalle. */
+export async function obtenerVentaParaDevolucion(db: Db, ventaId: number): Promise<VentaParaDevolucion> {
+  const id = Number(ventaId);
+  if (!Number.isInteger(id) || id <= 0) throw new VentaError('Venta inválida');
+
+  const { data: venta, error: eVenta } = await db
+    .from('venta')
+    .select('id, nro_comprobante, fecha_emision, estado, cliente_id')
+    .eq('id', id)
+    .maybeSingle();
+  if (eVenta) throw errorBD(eVenta, 'No se pudo obtener la venta');
+  if (!venta) throw new VentaError('La venta no existe');
+
+  const v = venta as unknown as VentaDevolucionRow;
+  let cliente_nombre = 'Cliente de mostrador';
+  if (v.cliente_id) {
+    const { data: cli } = await db.from('cliente').select('nombre').eq('id', v.cliente_id).maybeSingle();
+    const nombreClienteRow = cli as unknown as ClienteNombreRow | null;
+    if (nombreClienteRow?.nombre) cliente_nombre = String(nombreClienteRow.nombre);
+  }
+
+  const { data: detalles, error: eDet } = await db
+    .from('detalle_venta')
+    .select('id, producto_id, cantidad, precio_unitario')
+    .eq('venta_id', id)
+    .order('id', { ascending: true });
+  if (eDet) throw errorBD(eDet, 'No se pudo obtener el detalle de la venta');
+
+  const dets = ((detalles ?? []) as unknown as DetalleVentaDevolucionRow[]).filter((d) => d.producto_id != null);
+  const productoIds = [...new Set(dets.map((d) => Number(d.producto_id)).filter((n) => Number.isInteger(n) && n > 0))];
+  const nombrePorId = new Map<number, string>();
+  const unidadPorId = new Map<number, string>();
+  if (productoIds.length > 0) {
+    const { data: prods } = await db.from('producto').select('id, nombre, unidad_medida').in('id', productoIds);
+    for (const p of (prods ?? []) as unknown as ProductoDevolucionRow[]) {
+      nombrePorId.set(Number(p.id), String(p.nombre ?? ('Producto #' + p.id)));
+      unidadPorId.set(Number(p.id), String(p.unidad_medida ?? 'UNIDAD'));
+    }
+  }
+
+  // Cantidades ya devueltas por detalle (si la migración CU22 fue aplicada)
+  const devueltaPorDetalle = new Map<number, number>();
+  const { data: devRows, error: eDev } = await db
+    .from('devolucion_cliente_detalle')
+    .select('detalle_venta_id, cantidad, devolucion_cliente!inner(venta_id)')
+    .eq('devolucion_cliente.venta_id', id);
+  if (!eDev) {
+    for (const r of (devRows ?? []) as unknown as DevolucionDetallePrevioRow[]) {
+      const detId = Number(r.detalle_venta_id);
+      const cant = Number(r.cantidad) || 0;
+      devueltaPorDetalle.set(detId, (devueltaPorDetalle.get(detId) ?? 0) + cant);
+    }
+  }
+  // Si la tabla no existe aún, se asume 0 devuelto (la RPC validará al registrar).
+
+  return {
+    venta_id: Number(v.id),
+    nro_comprobante: String(v.nro_comprobante ?? ''),
+    cliente_nombre,
+    fecha_emision: String(v.fecha_emision ?? ''),
+    estado: (v.estado ?? 'EMITIDA') as EstadoVenta,
+    detalles: dets.map((d) => {
+      const vendida = Number(d.cantidad) || 0;
+      const yaDev = Number((devueltaPorDetalle.get(Number(d.id)) ?? 0).toFixed(2));
+      const disp = Math.max(0, Number((vendida - yaDev).toFixed(2)));
+      return {
+        detalle_venta_id: Number(d.id),
+        producto_id: Number(d.producto_id),
+        producto_nombre: nombrePorId.get(Number(d.producto_id)) ?? ('Producto #' + d.producto_id),
+        unidad_medida: unidadPorId.get(Number(d.producto_id)) ?? 'UNIDAD',
+        cantidad_vendida: vendida,
+        cantidad_ya_devuelta: yaDev,
+        cantidad_disponible: disp,
+        precio_unitario: Number(d.precio_unitario) || 0,
+      };
+    }),
+  };
+}
+
+/** Registra la devolución de cliente en una transacción atómica (RPC CU22). */
+export async function registrarDevolucionCliente(
+  db: Db,
+  usuarioId: number,
+  entrada: unknown,
+  ip: string | null,
+): Promise<ResultadoDevolucionCliente> {
+  let data: RegistrarDevolucionClienteData;
+  try {
+    data = registrarDevolucionClienteSchema.parse(entrada);
+  } catch (e) {
+    if (e instanceof ZodError) throw new VentaError(e.issues[0]?.message ?? 'Datos inválidos');
+    throw e;
+  }
+
+  // Validación rápida de caja abierta (la RPC también la exige)
+  const caja = await verificarCajaAbierta(db, usuarioId);
+  if (!caja) throw new VentaError('Debe abrir un turno de caja antes de registrar la devolución.');
+
+  const { data: venta, error: eVenta } = await db
+    .from('venta')
+    .select('id, estado')
+    .eq('id', data.ventaId)
+    .maybeSingle();
+  if (eVenta) throw errorBD(eVenta, 'No se pudo validar la venta');
+  if (!venta) throw new VentaError('La venta no existe');
+  const ventaValidar = venta as unknown as VentaDevolucionRow;
+  if (ventaValidar.estado !== 'EMITIDA') throw new VentaError('Solo se pueden devolver ventas emitidas');
+
+  const payload = {
+    p_usuario_id: usuarioId,
+    p_venta_id: data.ventaId,
+    p_motivo: data.motivo,
+    p_ip: ip,
+    p_items: data.items.map((it: { detalleVentaId: number; cantidad: number }) => ({
+      detalle_venta_id: it.detalleVentaId,
+      cantidad: it.cantidad,
+    })),
+  };
+
+  const { data: resultado, error } = await db.rpc('fn_registrar_devolucion_cliente', payload);
+  if (error) {
+    const msg = String(error.message ?? '');
+    if (/fn_registrar_devolucion_cliente/i.test(msg) && /function|schema cache|does not exist/i.test(msg)) {
+      throw new VentaError('No se pudo registrar la devolución: falta aplicar la migración CU22 (fn_registrar_devolucion_cliente).');
+    }
+    throw errorBD(error, 'No se pudo registrar la devolución');
+  }
+
+  const r = (resultado ?? {}) as ResultadoDevolucionRpc;
+  return {
+    devolucion_id: Number(r.devolucion_id),
+    correlativo: String(r.correlativo ?? ''),
+    venta_id: Number(r.venta_id ?? data.ventaId),
+    caja_id: Number(r.caja_id ?? caja.id),
+    total_reembolso: Number(r.total_reembolso ?? 0),
+  };
 }
