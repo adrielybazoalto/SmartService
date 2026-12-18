@@ -187,6 +187,12 @@ export interface VentaResumen {
   total: number;
   estado: string;
   items: number;
+  /** CU22: monto total reembolsado por devoluciones de esta venta */
+  total_devuelto: number;
+  /** CU22: total - total_devuelto */
+  total_neto: number;
+  /** CU22: estado de devolución calculado en backend */
+  estado_devolucion: 'NINGUNA' | 'PARCIAL' | 'TOTAL';
 }
 
 /** mostrarResumenArqueo(diferencia) */
@@ -204,6 +210,10 @@ export interface ResumenArqueo {
   cobros_ordenes: number;
   /** Anticipos de cotizaciones (recibos RECIBO_ANTICIPO, CU08) incluidos en los totales */
   anticipos_cotizaciones: number;
+  /** CU22: total reembolsado por devoluciones de clientes del turno */
+  total_devoluciones: number;
+  /** CU22: cantidad de devoluciones registradas en el turno */
+  cantidad_devoluciones: number;
 }
 
 /** Resultado de procesarAperturaOArqueo() */
@@ -252,3 +262,35 @@ export interface NotaVenta {
 export type ActionResult<T = undefined> =
   | { ok: true; data: T; mensaje: string }
   | { ok: false; error: string };
+
+
+// ---------------------------------------------------------------------------
+// CU22 — Devolucion de cliente
+// ---------------------------------------------------------------------------
+export interface DetalleVentaDevolucion {
+  detalle_venta_id: number;
+  producto_id: number;
+  producto_nombre: string;
+  unidad_medida: string | null;
+  cantidad_vendida: number;
+  cantidad_ya_devuelta: number;
+  cantidad_disponible: number;
+  precio_unitario: number;
+}
+
+export interface VentaParaDevolucion {
+  venta_id: number;
+  nro_comprobante: string;
+  cliente_nombre: string;
+  fecha_emision: string;
+  estado: EstadoVenta;
+  detalles: DetalleVentaDevolucion[];
+}
+
+export interface ResultadoDevolucionCliente {
+  devolucion_id: number;
+  correlativo: string;
+  venta_id: number;
+  caja_id: number;
+  total_reembolso: number;
+}

@@ -85,6 +85,32 @@ export const anularVentaSchema = z.object({
 });
 
 // ---------------------------------------------------------------------------
+// CU22 — Devolucion de cliente en mostrador
+// ---------------------------------------------------------------------------
+
+export const itemDevolucionClienteSchema = z.object({
+  detalleVentaId: id('Detalle de venta'),
+  cantidad: z.coerce
+    .number({ message: 'Cantidad inválida' })
+    .positive({ message: 'La cantidad a devolver debe ser mayor a 0' })
+    .max(100_000, { message: 'Cantidad fuera de rango' })
+    .refine(dosDecimales, { message: 'La cantidad admite como máximo 2 decimales' }),
+});
+
+export const registrarDevolucionClienteSchema = z.object({
+  ventaId: id('Venta'),
+  motivo: z
+    .string({ message: 'El motivo es obligatorio' })
+    .trim()
+    .min(5, { message: 'El motivo debe tener al menos 5 caracteres' })
+    .max(500, { message: 'El motivo no puede superar 500 caracteres' }),
+  items: z
+    .array(itemDevolucionClienteSchema, { message: 'Lista de ítems inválida' })
+    .min(1, { message: 'Seleccione al menos un producto para devolver' })
+    .max(100, { message: 'Demasiadas líneas en la devolución' }),
+});
+
+// ---------------------------------------------------------------------------
 // Tipos inferidos
 // ---------------------------------------------------------------------------
 export type AperturaCajaInput = z.input<typeof aperturaCajaSchema>;
@@ -92,3 +118,6 @@ export type CierreCajaInput = z.input<typeof cierreCajaSchema>;
 export type ItemVentaInput = z.input<typeof itemVentaSchema>;
 export type RegistrarVentaInput = z.input<typeof registrarVentaSchema>;
 export type RegistrarVentaData = z.output<typeof registrarVentaSchema>;
+export type ItemDevolucionClienteInput = z.input<typeof itemDevolucionClienteSchema>;
+export type RegistrarDevolucionClienteInput = z.input<typeof registrarDevolucionClienteSchema>;
+export type RegistrarDevolucionClienteData = z.output<typeof registrarDevolucionClienteSchema>;
